@@ -53,7 +53,8 @@ Write it yourself or press the button to have Claude write one from the edition'
 ### 5. Cover (Cover and photos tab)
 
 - The left side shows the cover as it will print. Before the cover has been worked out for the first time it shows a **Show the cover** button instead: working it out fetches the edition's photos and has Claude look at them.
-- Pick the article whose photo goes on the cover, and the headline under it, then press **Put this on the cover**.
+- Pick the article whose photo goes on the cover, then press **Put this on the cover**.
+- **Headline on the cover.** Off by default: the cover shows the photo, the magazine name, the edition and the month. Tick **Print a headline on the cover** to add one. Leave the box empty for the article's own headline, or type your own.
 - Choose how the photo fills the page and press **Use this style**. "Stretched with AI" is the default and is a paid request each time a new picture is painted.
 - A change to the cover updates the picture on this tab and on the Design tab. It does not create the PDF: press **Create the PDF** at the top when you are done.
 - **When the AI picture is not used.** Claude checks every AI cover for repeated parts and visible joins. If it finds a fault, the cover falls back to the blurred background and the Cover tab shows the painted picture with the reason. The check can be wrong: if the picture looks good to you, press **Use this picture anyway**. Nothing more is charged. "Paint a new version" asks for another one instead (one more request).

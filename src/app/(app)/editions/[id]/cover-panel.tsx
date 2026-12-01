@@ -55,6 +55,7 @@ export function CoverPanel({
   pick,
   onCover,
   line,
+  showLine,
   choices,
   stamp,
   coverJob,
@@ -80,6 +81,8 @@ export function CoverPanel({
   /** Article whose photo is on the cover now. */
   onCover: number | null;
   line: string;
+  /** A headline is printed on the cover. Off unless turned on here. */
+  showLine: boolean;
   /** Included articles that have a photo, in page order. */
   choices: CoverChoice[];
 }) {
@@ -116,12 +119,14 @@ export function CoverPanel({
 
   const [selected, setSelected] = useState<number | null>(pick);
   const [text, setText] = useState(line);
-  const [base, setBase] = useState(`${pick}|${line}`);
+  const [withLine, setWithLine] = useState(showLine);
+  const [base, setBase] = useState(`${pick}|${line}|${showLine}`);
   // After the cover was changed, start again from what is stored.
-  if (`${pick}|${line}` !== base) {
-    setBase(`${pick}|${line}`);
+  if (`${pick}|${line}|${showLine}` !== base) {
+    setBase(`${pick}|${line}|${showLine}`);
     setSelected(pick);
     setText(line);
+    setWithLine(showLine);
   }
 
   // The style in use: the person's choice, else what the last PDF used, else the default.
@@ -133,7 +138,8 @@ export function CoverPanel({
     setWanted(inUse);
   }
 
-  const changed = selected !== pick || text.trim() !== line.trim();
+  // Words typed while the headline is off are kept for later, but change nothing on the cover.
+  const changed = selected !== pick || withLine !== showLine || (withLine && text.trim() !== line.trim());
   const chosen = choices.find((choice) => choice.postId === selected) ?? null;
   const current = choices.find((choice) => choice.postId === onCover) ?? null;
   const error = extended?.error || picked?.error || kept?.error;
@@ -262,29 +268,40 @@ export function CoverPanel({
             <form action={choose} className="mt-4">
               <input type="hidden" name="id" value={id} />
               <input type="hidden" name="postId" value={selected ?? ""} />
-              <label className="block max-w-xl">
-                <span className="text-sm font-medium">Headline printed on the cover</span>
-                <input
-                  name="line"
-                  value={text}
-                  onChange={(event) => setText(event.target.value)}
-                  maxLength={255}
-                  placeholder={chosen?.title ?? current?.title ?? "The article's own headline"}
-                  className="mt-1 block w-full rounded border border-neutral-300 px-3 py-2 text-sm"
-                />
-                <span className="mt-1 block text-xs text-neutral-600">Leave empty to print the headline of the article the photo comes from.</span>
+              <input type="hidden" name="showLine" value={withLine ? "1" : "0"} />
+              <input type="hidden" name="line" value={text} />
+              <label className="flex max-w-xl items-start gap-2.5">
+                <input type="checkbox" checked={withLine} onChange={(event) => setWithLine(event.target.checked)} className="mt-0.5 h-4 w-4" data-cover-headline />
+                <span>
+                  <span className="text-sm font-medium">Print a headline on the cover</span>
+                  <span className="block text-xs text-neutral-600">Off by default: the cover then shows the photo, the magazine&apos;s name, the edition and the month.</span>
+                </span>
               </label>
+              {withLine && (
+                <label className="mt-3 block max-w-xl">
+                  <span className="text-sm font-medium">The headline</span>
+                  <input
+                    value={text}
+                    onChange={(event) => setText(event.target.value)}
+                    maxLength={255}
+                    placeholder={chosen?.title ?? current?.title ?? "The article's own headline"}
+                    className="mt-1 block w-full rounded border border-neutral-300 px-3 py-2 text-sm"
+                    data-cover-line
+                  />
+                  <span className="mt-1 block text-xs text-neutral-600">Leave empty to print the headline of the article the photo comes from.</span>
+                </label>
+              )}
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <button
                   type="submit"
                   disabled={busy || unsaved || !changed}
-                  title={unsaved ? UNSAVED_MESSAGE : !changed ? "Choose another photo or change the headline first" : "Updates the cover. The PDF is not created here: do that when you are done."}
+                  title={unsaved ? UNSAVED_MESSAGE : !changed ? "Choose another photo, or turn the headline on or off, first" : "Updates the cover. The PDF is not created here: do that when you are done."}
                   className="rounded bg-neutral-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
                 >
                   {choosing ? "Updating the cover…" : "Put this on the cover"}
                 </button>
                 {changed && !busy && (
-                  <button type="button" onClick={() => (setSelected(pick), setText(line))} className={button}>
+                  <button type="button" onClick={() => (setSelected(pick), setText(line), setWithLine(showLine))} className={button}>
                     Cancel
                   </button>
                 )}

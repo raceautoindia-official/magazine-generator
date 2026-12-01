@@ -423,3 +423,4 @@ Still open after Phase 6: DES-12 (two people editing one edition at once), DES-1
 | COV-07 | The cover is being updated from one tab | The other tab shows it too and follows the same run |
 | JOB-01 | A press gets no answer from the server | The page asks what is running and follows it, or comes to rest within half a minute |
 | COV-08 | The AI cover was painted and Claude's check found a fault | The picture is kept, not deleted. The Cover tab shows it with the reason and "Use this picture anyway"; used by choice it becomes the cover and is no longer checked. "Paint a new version" discards it. Pictures rejected before this was added were not kept: paint a new one first |
+| COV-09 | Headline on the cover | Off unless turned on for the edition (migration 013, `cover_line_on`). Words typed while it is off are kept. Editions made earlier lose their cover headline the next time their cover or PDF is made, until it is turned on |

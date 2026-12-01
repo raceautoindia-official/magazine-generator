@@ -340,6 +340,7 @@ export default async function EditionPage({ params }: PageProps<"/editions/[id]"
               pick={cover?.pick ?? null}
               onCover={cover?.postId ?? null}
               line={cover?.line ?? ""}
+              showLine={cover?.showLine ?? false}
               choices={coverChoices}
             />
             {draft && extraImages.length > 0 && <ExtraImagesPanel id={edition.id} images={extraImages} />}

@@ -460,8 +460,8 @@ async function buildModel(edition: Edition, notes: string[], timer: Timer, optio
   const spare = withPhoto.find((entry) => entry !== coverSource && isPhoto(entry) && noPeople(entry)) ?? withPhoto.find((entry) => entry !== coverSource && isPhoto(entry)) ?? withPhoto.find((entry) => entry !== coverSource);
   const publisherPicture = (await optionalAsset("magazine", `advert-${edition.vertical}.jpg`)) ?? (spare?.main ? fileUrl(spare.main.file) : null);
 
-  const frontMatter = await appQuery<{ foreword: string | null; cover_line: string | null }>(
-    "SELECT foreword, cover_line FROM mg_edition_front_matter WHERE edition_id = ?",
+  const frontMatter = await appQuery<{ foreword: string | null; cover_line: string | null; cover_line_on: number }>(
+    "SELECT foreword, cover_line, cover_line_on FROM mg_edition_front_matter WHERE edition_id = ?",
     [edition.id],
   );
   const storedForeword = frontMatter[0]?.foreword?.trim();
@@ -477,7 +477,11 @@ async function buildModel(edition: Edition, notes: string[], timer: Timer, optio
       artwork: coverFile ? fileUrl(coverFile) : null,
       // The cover's artwork already has the page's shape; a person can only zoom into it and then move it.
       frame: coverFile ? { key: "cover", full: fileUrl(coverFile), ...(frames.get("cover")?.framing ?? { x: 0.5, y: 0.5, zoom: 1 }), edited: Boolean(frames.get("cover")?.framing) } : undefined,
-      line: frontMatter[0]?.cover_line?.trim() || (coverSource ? (texts.get(coverSource.article.id)?.title ?? coverSource.article.post?.title) : "") || "",
+      // A headline is printed on the cover only when a person has turned it on: the words typed for it, or else
+      // the headline of the article the photo comes from.
+      line: frontMatter[0]?.cover_line_on
+        ? frontMatter[0].cover_line?.trim() || (coverSource ? (texts.get(coverSource.article.id)?.title ?? coverSource.article.post?.title) : "") || ""
+        : "",
     },
     reportAdvert: vertical?.reportAdvert ?? "",
     advertImage: publisherPicture,
@@ -770,6 +774,8 @@ export type CoverState = {
   pick: number | null;
   /** Headline typed for the cover; empty means the article's own headline. */
   line: string;
+  /** A headline is printed on the cover. Off unless a person turns it on. */
+  showLine: boolean;
 };
 
 export async function coverState(editionId: number): Promise<CoverState> {
@@ -779,7 +785,8 @@ export async function coverState(editionId: number): Promise<CoverState> {
     cover_post_id: number | null;
     cover_pick_post_id: number | null;
     cover_line: string | null;
-  }>("SELECT cover_source, cover_style, cover_post_id, cover_pick_post_id, cover_line FROM mg_edition_front_matter WHERE edition_id = ?", [
+    cover_line_on: number | null;
+  }>("SELECT cover_source, cover_style, cover_post_id, cover_pick_post_id, cover_line, cover_line_on FROM mg_edition_front_matter WHERE edition_id = ?", [
     editionId,
   ]);
   return {
@@ -788,6 +795,7 @@ export async function coverState(editionId: number): Promise<CoverState> {
     postId: rows[0]?.cover_post_id ?? null,
     pick: rows[0]?.cover_pick_post_id ?? null,
     line: rows[0]?.cover_line ?? "",
+    showLine: Boolean(rows[0]?.cover_line_on),
   };
 }
 
@@ -851,12 +859,12 @@ export async function keepRejectedCover(editionId: number, by?: string): Promise
 }
 
 /** Stores the cover photo and headline chosen by hand (null and "" = automatic) and brings the cover up to date. */
-export async function chooseCover(editionId: number, postId: number | null, line: string, by?: string): Promise<CoverUpdate> {
+export async function chooseCover(editionId: number, postId: number | null, line: string, showLine: boolean, by?: string): Promise<CoverUpdate> {
   const before = await coverState(editionId);
   await appExecute(
-    `INSERT INTO mg_edition_front_matter (edition_id, cover_pick_post_id, cover_line) VALUES (?, ?, ?)
-     ON DUPLICATE KEY UPDATE cover_pick_post_id = VALUES(cover_pick_post_id), cover_line = VALUES(cover_line)`,
-    [editionId, postId, line.trim().slice(0, 255) || null],
+    `INSERT INTO mg_edition_front_matter (edition_id, cover_pick_post_id, cover_line, cover_line_on) VALUES (?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE cover_pick_post_id = VALUES(cover_pick_post_id), cover_line = VALUES(cover_line), cover_line_on = VALUES(cover_line_on)`,
+    [editionId, postId, line.trim().slice(0, 255) || null, showLine ? 1 : 0],
   );
   // How the old picture was moved and zoomed says nothing about the new one.
   if (before.pick !== postId) await resetFrame(editionId, "cover").catch(() => undefined);

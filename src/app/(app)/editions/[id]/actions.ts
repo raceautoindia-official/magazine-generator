@@ -160,7 +160,8 @@ export async function pickCover(formData: FormData): Promise<Started> {
   if ((await activeJob(pdfKey(id))) !== null) return { error: BUSY };
   if ((await activeJob(coverKey(id))) !== null) return { error: PAINTING };
   const line = String(formData.get("line") ?? "");
-  const { id: job } = await startJob({ kind: "cover", key: coverKey(id), label: "Changing the cover", editionId: id, by: user.email }, () => chooseCover(id, postId, line, user.email));
+  const showLine = formData.get("showLine") === "1";
+  const { id: job } = await startJob({ kind: "cover", key: coverKey(id), label: "Changing the cover", editionId: id, by: user.email }, () => chooseCover(id, postId, line, showLine, user.email));
   revalidatePath(`/editions/${id}`);
   return { job };
 }
