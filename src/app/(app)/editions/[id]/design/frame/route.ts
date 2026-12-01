@@ -23,9 +23,11 @@ async function editionOf(context: RouteContext<"/editions/[id]/design/frame">): 
 }
 
 /** The whole magazine as one web page, laid out as the PDF will be, for the Design tab. */
-export async function GET(_request: NextRequest, context: RouteContext<"/editions/[id]/design/frame">) {
+export async function GET(request: NextRequest, context: RouteContext<"/editions/[id]/design/frame">) {
   const edition = await editionOf(context);
   if (edition instanceof Response) return edition;
+  // "?part=cover": only the cover page, for the Cover tab.
+  if (request.nextUrl.searchParams.get("part") === "cover") return page(await designHtml(edition.id, { part: "cover" }));
   return page(await designHtml(edition.id));
 }
 

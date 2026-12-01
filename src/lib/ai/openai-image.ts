@@ -261,9 +261,32 @@ export async function hasAiCover(image: PreparedImage): Promise<boolean> {
 /** Marks a photo whose AI covers were judged faulty, so it is not painted (and paid for) again at every PDF. */
 const rejectedPath = (image: PreparedImage) => `${aiCoverPath(image)}.rejected`;
 
+/** The picture that was judged faulty. It is kept: the check can be wrong, and a person may use the picture all the same. */
+const unfitPath = (image: PreparedImage) => aiCoverPath(image).replace(/\.jpg$/, ".unfit.jpg");
+
 export async function rejectAiCover(image: PreparedImage, why: string): Promise<void> {
-  await fs.rm(aiCoverPath(image), { force: true });
+  await fs.rename(aiCoverPath(image), unfitPath(image)).catch(() => fs.rm(aiCoverPath(image), { force: true }));
   await fs.writeFile(rejectedPath(image), why);
+}
+
+/** The picture kept from a rejected AI cover of this photo, or null when none was kept. */
+export async function unfitAiCover(image: PreparedImage): Promise<string | null> {
+  const file = unfitPath(image);
+  return fs.access(file).then(
+    () => file,
+    () => null,
+  );
+}
+
+/** A person's decision to use the rejected picture as it is: it becomes this photo's AI cover. False when no picture was kept. */
+export async function acceptUnfitAiCover(image: PreparedImage): Promise<boolean> {
+  try {
+    await fs.rename(unfitPath(image), aiCoverPath(image));
+  } catch {
+    return false;
+  }
+  await fs.rm(rejectedPath(image), { force: true });
+  return true;
 }
 
 /** Why the AI cover of this photo was rejected, or null when it was not. */
@@ -275,4 +298,5 @@ export async function aiCoverRejection(image: PreparedImage): Promise<string | n
 export async function removeAiCover(image: PreparedImage): Promise<void> {
   await fs.rm(aiCoverPath(image), { force: true });
   await fs.rm(rejectedPath(image), { force: true });
+  await fs.rm(unfitPath(image), { force: true });
 }

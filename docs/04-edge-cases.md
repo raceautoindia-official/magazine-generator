@@ -406,3 +406,20 @@ Still open after Phase 6: DES-12 (two people editing one edition at once), DES-1
 | DES-21 | Cover photo or style changed after the cover was moved or zoomed | The position and zoom start afresh for the new picture |
 | PDF-04 | Something is changed while a PDF is being created | The finished PDF is marked out of date; the edition cannot be finished until it is created again |
 | TIME-01 | Waiting for the Design tab's pages | A clock runs; a wait of two seconds or more is in the processing time |
+
+## 23. Print and flow (1 December 2026)
+
+| ID | Case | What happens |
+|---|---|---|
+| LAY-10 | Articles of very different lengths | One text size (10.5 pt) everywhere; length decides the number of pages |
+| LAY-11 | A short article in the one-spread layout | Its text starts at the top of the column |
+| LAY-12 | The last text page would hold a few lines | Slightly tighter line spacing brings them back and saves the page |
+| LAY-13 | The next paragraph has bold words and does not fit | Its opening sentences stay on this page and it continues overleaf |
+| PUB-01 | An edition without its own picture for page 2 | A photo of the edition is used |
+| DES-22 | The Design tab is opened | Nothing is built until "Build the pages" is pressed |
+| DES-23 | The article list has unsaved changes | Pages are neither built nor rebuilt; the tab says to save or undo first |
+| COV-05 | The cover photo, headline or style is changed | The cover is updated in the background and shown on the Cover and Design tabs; no PDF is created; the PDF is marked out of date |
+| COV-06 | The Cover tab is opened before the cover was ever worked out | It asks ("Show the cover") before fetching and analysing photos |
+| COV-07 | The cover is being updated from one tab | The other tab shows it too and follows the same run |
+| JOB-01 | A press gets no answer from the server | The page asks what is running and follows it, or comes to rest within half a minute |
+| COV-08 | The AI cover was painted and Claude's check found a fault | The picture is kept, not deleted. The Cover tab shows it with the reason and "Use this picture anyway"; used by choice it becomes the cover and is no longer checked. "Paint a new version" discards it. Pictures rejected before this was added were not kept: paint a new one first |

@@ -90,7 +90,7 @@ export function Workspace({
   /** A PDF run already going when the page was loaded: the page follows it. */
   runningJob: number | null;
 }) {
-  const [state, action, pending] = useJob<NonNullable<PdfState>>(createPdf, runningJob);
+  const [state, action, pending] = useJob<NonNullable<PdfState>>(createPdf, runningJob, `pdf:${id}`);
   const tab = useSyncExternalStore<TabId>(
     subscribeToTab,
     () => openTab,

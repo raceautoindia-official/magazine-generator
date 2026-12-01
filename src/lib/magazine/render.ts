@@ -17,7 +17,7 @@ import type { PostRecord } from "../selection";
 import { printableAdverts, repairAdverts, type PrintAdvert } from "../advert-placement";
 import { BAND_SLOTS, bandSlots } from "../advert-sizes";
 import { mapLimited } from "../ai/claude";
-import { aiCoverPath, aiCoverRejection, extendCoverPhoto, hasAiCover, imageAiAvailable, rejectAiCover, removeAiCover } from "../ai/openai-image";
+import { acceptUnfitAiCover, aiCoverPath, aiCoverRejection, extendCoverPhoto, hasAiCover, imageAiAvailable, rejectAiCover, removeAiCover, unfitAiCover } from "../ai/openai-image";
 import { coverBrief, coverFlaws } from "../ai/cover-brief";
 import { analyseImage, visionCounts, type ImageAnalysis } from "../ai/vision";
 import {
@@ -241,6 +241,8 @@ export type BuildOptions = {
   live?: boolean;
   /** With `live`: paint the AI cover if it is wanted and not there yet (a paid request). */
   paint?: boolean;
+  /** With `live`: note on the edition which photo is on the cover and how it is fitted, as a PDF run does. */
+  recordCover?: boolean;
   /** Only this article (its row id), to try out a change to it. */
   only?: number;
   /** A headline and text to lay that article out with, in place of what is saved. */
@@ -382,12 +384,15 @@ async function buildModel(edition: Edition, notes: string[], timer: Timer, optio
   const style: CoverStyle = isCoverStyle(earlier[0]?.cover_style) ? earlier[0].cover_style : imageAiAvailable() ? "ai" : fitsCrop ? "crop" : "blur";
   let coverMode: "ai-extend" | "crop" | "full" = style === "ai" ? "ai-extend" : style === "crop" ? "crop" : "full";
   let coverPending = false;
+  // The AI picture was painted and Claude's check found a fault in it, so it is not used unless a person says so.
+  let coverRejected = false;
   if (coverPhoto && coverMode === "ai-extend" && !(await hasAiCover(coverPhoto))) {
     const rejected = await aiCoverRejection(coverPhoto);
     if (rejected) {
       // Painted before and judged faulty: not painted (and paid for) again until the person asks for a new version.
-      notes.push(`The AI cover for this photo had a fault (${rejected}) and is not used; the cover shows the whole photo on a blurred background. Press "Paint a new version" on the Cover tab to try again, or pick another photo.`);
+      notes.push(`The AI cover for this photo had a fault (${rejected}) and is not used; the cover shows the whole photo on a blurred background. On the Cover tab you can look at the picture and use it all the same, press "Paint a new version", or pick another photo.`);
       coverMode = "full";
+      coverRejected = true;
     } else if (options.live && !options.paint) {
       // The pages are shown at once with a blurred background; the painting (a paid request that takes a while)
       // is done apart from this, and the pages are built again when it is there.
@@ -426,8 +431,11 @@ async function buildModel(edition: Edition, notes: string[], timer: Timer, optio
       const fault = await painting;
       if (!mine) timer.add({ name: "Cover: waiting for the AI picture that was already being painted", by: "openai", ms: Date.now() - waitFrom });
       if (fault) {
-        notes.push(`The AI cover was not used (${fault}). The cover shows the whole photo on a blurred background instead. Press "Paint a new version" on the Cover tab to try again, or pick another photo.`);
+        notes.push(`The AI cover was not used (${fault}). The cover shows the whole photo on a blurred background instead. On the Cover tab you can look at the picture and use it all the same, press "Paint a new version", or pick another photo.`);
         coverMode = "full";
+        coverRejected = !fault.startsWith("the request failed");
+        // A request that failed (no answer, a wrong key) decided nothing about the picture: it is still to be painted.
+        if (fault.startsWith("the request failed")) coverPending = true;
       }
     }
   }
@@ -438,13 +446,19 @@ async function buildModel(edition: Edition, notes: string[], timer: Timer, optio
       : coverMode === "crop"
         ? await coverCrop(coverPhoto, coverFocus ?? { x: 0.5, y: 0.5, left: 0, right: 1, top: 0, bottom: 1 })
         : await coverArtwork(coverPhoto);
-  if (coverSource && !options.live) {
+  if (coverSource && (!options.live || options.recordCover)) {
     await appExecute(
       `INSERT INTO mg_edition_front_matter (edition_id, cover_source, cover_post_id) VALUES (?, ?, ?)
        ON DUPLICATE KEY UPDATE cover_source = VALUES(cover_source), cover_post_id = VALUES(cover_post_id)`,
-      [edition.id, coverMode, coverSource.article.postId],
+      // "ai-pending": the AI picture is wanted and not painted yet; a blurred background stands in for it.
+      // "ai-rejected": it was painted and found faulty; the blurred background is used unless a person decides otherwise.
+      [edition.id, coverPending ? "ai-pending" : coverRejected ? "ai-rejected" : coverMode, coverSource.article.postId],
     );
   }
+  // The picture at the top of the publisher's page: the one drawn for this edition where there is one, else a
+  // photo from the edition itself (not the cover's, and without people if possible), so the space is never empty.
+  const spare = withPhoto.find((entry) => entry !== coverSource && isPhoto(entry) && noPeople(entry)) ?? withPhoto.find((entry) => entry !== coverSource && isPhoto(entry)) ?? withPhoto.find((entry) => entry !== coverSource);
+  const publisherPicture = (await optionalAsset("magazine", `advert-${edition.vertical}.jpg`)) ?? (spare?.main ? fileUrl(spare.main.file) : null);
 
   const frontMatter = await appQuery<{ foreword: string | null; cover_line: string | null }>(
     "SELECT foreword, cover_line FROM mg_edition_front_matter WHERE edition_id = ?",
@@ -466,7 +480,7 @@ async function buildModel(edition: Edition, notes: string[], timer: Timer, optio
       line: frontMatter[0]?.cover_line?.trim() || (coverSource ? (texts.get(coverSource.article.id)?.title ?? coverSource.article.post?.title) : "") || "",
     },
     reportAdvert: vertical?.reportAdvert ?? "",
-    advertImage: await optionalAsset("magazine", `advert-${edition.vertical}.jpg`),
+    advertImage: publisherPicture,
     foreword: storedForeword
       ? storedForeword.split(/\n\s*\n/).map((paragraph) => paragraph.trim()).filter(Boolean)
       : defaultForeword(
@@ -777,8 +791,67 @@ export async function coverState(editionId: number): Promise<CoverState> {
   };
 }
 
-/** Stores the cover photo and headline chosen by hand (null and "" = automatic) and prints again. */
-export async function chooseCover(editionId: number, postId: number | null, line: string, by?: string): Promise<RenderResult> {
+export type CoverUpdate = { painted: boolean; note: string | null };
+
+/**
+ * Brings the cover up to date with what is chosen for it: finds the photo, fits it to the page in the chosen style
+ * (painting the AI picture if that is wanted and not there yet: one paid request, kept and reused by every PDF),
+ * and notes on the edition what the cover shows. No PDF is made: the Cover and Design tabs show the cover as it
+ * will print, and the PDF is created when the person asks for it.
+ */
+export async function updateCover(editionId: number, label: string, by?: string | null): Promise<CoverUpdate> {
+  const edition = await getEdition(editionId);
+  if (!edition || !edition.articles.some((article) => article.included && article.post)) throw new Error("This edition has no articles.");
+  if (edition.status !== "draft") throw new Error("This edition is finished. Reopen it to change it.");
+  const timer = new Timer();
+  const notes: string[] = [];
+  try {
+    await buildModel(edition, notes, timer, { live: true, paint: true, recordCover: true });
+  } finally {
+    await recordTiming(editionId, "cover", label, timer, by);
+  }
+  const note = notes.find((entry) => entry.startsWith("The AI cover")) ?? null;
+  return { painted: note === null, note };
+}
+
+/** The photo on the edition's cover as the cover uses it (the site's watermark taken out), or null when it is not known yet. */
+async function coverPhotoOf(editionId: number): Promise<PreparedImage | null> {
+  const state = await coverState(editionId);
+  const edition = await getEdition(editionId);
+  const sourcePath = edition?.articles.find((entry) => entry.postId === state.postId)?.post?.image ?? null;
+  const image = await prepareImage(sourcePath);
+  if (!image) return null;
+  const { settings } = await getSettings();
+  const brief = await coverBrief(image, settings.ai.textModel);
+  return withoutWatermark(image, brief?.watermark ?? null);
+}
+
+export type RejectedCover = { reason: string; /** Where the browser can load the rejected picture; null when it was not kept. */ picture: string | null };
+
+/** The AI picture painted for this edition's cover and found faulty by Claude's check, for a person to judge. */
+export async function rejectedCover(editionId: number): Promise<RejectedCover | null> {
+  const photo = await coverPhotoOf(editionId);
+  if (!photo || (await hasAiCover(photo))) return null;
+  const reason = await aiCoverRejection(photo);
+  if (!reason) return null;
+  const kept = await unfitAiCover(photo);
+  return { reason, picture: kept ? fileAddress(kept) : null };
+}
+
+/**
+ * A person's decision to print the AI picture although the check found a fault in it. The check is a second
+ * opinion, not a rule: the picture becomes the cover and is used by every PDF until the cover is changed again.
+ */
+export async function keepRejectedCover(editionId: number, by?: string): Promise<CoverUpdate> {
+  const photo = await coverPhotoOf(editionId);
+  if (!photo || !(await acceptUnfitAiCover(photo))) throw new Error("The AI picture is no longer on the server. Press “Paint a new version” to have one painted.");
+  await resetFrame(editionId, "cover").catch(() => undefined);
+  await appExecute("UPDATE mg_editions SET pdf_stale = 1 WHERE id = ?", [editionId]);
+  return updateCover(editionId, "AI cover used as painted, by choice", by);
+}
+
+/** Stores the cover photo and headline chosen by hand (null and "" = automatic) and brings the cover up to date. */
+export async function chooseCover(editionId: number, postId: number | null, line: string, by?: string): Promise<CoverUpdate> {
   const before = await coverState(editionId);
   await appExecute(
     `INSERT INTO mg_edition_front_matter (edition_id, cover_pick_post_id, cover_line) VALUES (?, ?, ?)
@@ -787,15 +860,15 @@ export async function chooseCover(editionId: number, postId: number | null, line
   );
   // How the old picture was moved and zoomed says nothing about the new one.
   if (before.pick !== postId) await resetFrame(editionId, "cover").catch(() => undefined);
-  return renderEdition(editionId, { label: "Cover photo or headline changed, PDF created again", by });
+  await appExecute("UPDATE mg_editions SET pdf_stale = 1 WHERE id = ?", [editionId]);
+  return updateCover(editionId, "Cover photo or headline changed", by);
 }
 
 /**
- * Stores how the cover photo is fitted to the page and prints the edition
- * again. With `repaint`, the AI-extended picture kept for the current cover
- * photo is thrown away first, so a new one is painted (one paid request).
+ * Stores how the cover photo is fitted to the page and brings the cover up to date. With `repaint`, the
+ * AI-extended picture kept for the current cover photo is thrown away first, so a new one is painted (one paid request).
  */
-export async function setCoverStyle(editionId: number, style: CoverStyle, repaint: boolean, by?: string): Promise<RenderResult> {
+export async function setCoverStyle(editionId: number, style: CoverStyle, repaint: boolean, by?: string): Promise<CoverUpdate> {
   // Another style, or a newly painted picture, is another picture: its framing starts afresh.
   await resetFrame(editionId, "cover").catch(() => undefined);
   await appExecute(
@@ -804,17 +877,11 @@ export async function setCoverStyle(editionId: number, style: CoverStyle, repain
     [editionId, style],
   );
   if (repaint) {
-    const state = await coverState(editionId);
-    const edition = await getEdition(editionId);
-    const sourcePath = edition?.articles.find((entry) => entry.postId === state.postId)?.post?.image ?? null;
-    const image = await prepareImage(sourcePath);
-    if (image) {
-      const { settings } = await getSettings();
-      const brief = await coverBrief(image, settings.ai.textModel);
-      await removeAiCover(await withoutWatermark(image, brief?.watermark ?? null));
-    }
+    const photo = await coverPhotoOf(editionId);
+    if (photo) await removeAiCover(photo);
   }
-  return renderEdition(editionId, { label: repaint ? "New AI cover painted, PDF created again" : "Cover style changed, PDF created again", by });
+  await appExecute("UPDATE mg_editions SET pdf_stale = 1 WHERE id = ?", [editionId]);
+  return updateCover(editionId, repaint ? "New AI cover painted" : "Cover style changed", by);
 }
 
 // ---------------------------------------------------------------- the Design tab
@@ -840,13 +907,16 @@ function toAppAddresses(html: string): string {
  * The magazine as one web page, laid out by the same script that lays out the PDF, for showing and editing in the
  * browser. With `only` it holds a single article, which is how a change to its text is tried out before it is saved.
  */
-export async function designHtml(editionId: number, options: Pick<BuildOptions, "only" | "trial"> = {}): Promise<string | null> {
+export async function designHtml(editionId: number, options: Pick<BuildOptions, "only" | "trial"> & { part?: "cover" } = {}): Promise<string | null> {
   const edition = await getEdition(editionId);
   if (!edition || !edition.articles.some((article) => article.included && article.post)) return null;
   const timer = new Timer();
-  const { model, coverPending } = await buildModel(edition, [], timer, { ...options, live: true });
-  const html = toAppAddresses(buildMagazineHtml(model));
+  const { part, ...rest } = options;
+  const { model, coverPending } = await buildModel(edition, [], timer, { ...rest, live: true });
+  const html = toAppAddresses(buildMagazineHtml(model, part ?? "all"));
   if (options.only !== undefined) return html;
+  // The cover alone, for the Cover tab: it only needs to know whether the AI picture is still to come.
+  if (part === "cover") return html.replace("<head>", () => `<head><meta name="mg-cover-pending" content="${coverPending ? 1 : 0}">`);
   // What the Design tab needs to know about this build, read by it from the page: whether the cover is still to
   // be painted, and where the server's time went. The tab adds the browser's own share (loading the photos,
   // laying out the pages) and has the whole wait recorded, see recordDesignWait.
@@ -875,24 +945,6 @@ export async function recordDesignWait(editionId: number, waited: number, steps:
   return true;
 }
 
-/**
- * Paints the AI cover this edition is waiting for, so the Design tab can show it before any PDF exists. The picture
- * is kept and reused by every later PDF, so this is the same one paid request the first PDF would have made.
- */
-export async function paintCover(editionId: number, by?: string | null): Promise<{ painted: boolean; note: string | null }> {
-  const edition = await getEdition(editionId);
-  if (!edition || !edition.articles.some((article) => article.included && article.post)) throw new Error("This edition has no articles.");
-  if (edition.status !== "draft") throw new Error("This edition is finished. Reopen it to change it.");
-  const timer = new Timer();
-  const notes: string[] = [];
-  try {
-    await buildModel(edition, notes, timer, { live: true, paint: true });
-  } finally {
-    await recordTiming(editionId, "design", "AI cover painted for the Design tab", timer, by);
-  }
-  const note = notes.find((entry) => entry.startsWith("The AI cover")) ?? null;
-  return { painted: note === null, note };
-}
 
 export type ArticleText = {
   articleId: number;

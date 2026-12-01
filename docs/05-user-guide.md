@@ -52,19 +52,24 @@ Write it yourself or press the button to have Claude write one from the edition'
 
 ### 5. Cover (Cover and photos tab)
 
-- Pick the article whose photo goes on the cover, and the headline under it.
-- Choose how the photo fills the page. "Stretched with AI" is the default and is a paid request each time a new picture is painted.
+- The left side shows the cover as it will print. Before the cover has been worked out for the first time it shows a **Show the cover** button instead: working it out fetches the edition's photos and has Claude look at them.
+- Pick the article whose photo goes on the cover, and the headline under it, then press **Put this on the cover**.
+- Choose how the photo fills the page and press **Use this style**. "Stretched with AI" is the default and is a paid request each time a new picture is painted.
+- A change to the cover updates the picture on this tab and on the Design tab. It does not create the PDF: press **Create the PDF** at the top when you are done.
+- **When the AI picture is not used.** Claude checks every AI cover for repeated parts and visible joins. If it finds a fault, the cover falls back to the blurred background and the Cover tab shows the painted picture with the reason. The check can be wrong: if the picture looks good to you, press **Use this picture anyway**. Nothing more is charged. "Paint a new version" asks for another one instead (one more request).
 - Below, decide how each post's extra images are used: logo, photo, or not at all.
 
 ### 6. Look through the pages (Design the pages tab)
 
-This shows the magazine as it will print, two pages at a time. Turn pages with the arrows or the arrow keys.
+This shows the magazine as it will print, two pages at a time. Nothing is built by opening the tab: press **Build the pages**. It takes a few seconds, and up to a minute the first time for an edition. Turn pages with the arrows or the arrow keys.
+
+The button is disabled while the article list has unsaved changes: save or undo them on the Articles tab first.
 
 - **Click a photo** to move it inside its frame, zoom it, or change the picture. Changes save by themselves.
 - **Click a headline or paragraph** to edit the article's text. A change is kept only if the article still takes the same pages; otherwise the app says what is wrong.
 - The list at the top shows every change, each with a Reset.
-- The pages are built again by themselves whenever something was changed on another tab (articles, adverts, foreword, cover). While you are editing a photo or a text it waits until you are done.
-- **The cover.** If the cover is set to "Stretched with AI" and that picture has not been painted yet, the tab shows the photo on a blurred background and starts the painting by itself (about half a minute, one request to OpenAI). The pages are built again when it is ready. The picture is kept, so creating the PDF afterwards does not pay for it again.
+- Once built, the pages are brought up to date by themselves whenever something was changed on another tab (articles, adverts, foreword, cover). While you are editing a photo or a text, or while the article list has unsaved changes, that waits.
+- **The cover.** If the cover is set to "Stretched with AI" and that picture has not been painted yet, building the pages shows the photo on a blurred background and starts the painting (about half a minute, one request to OpenAI). The pages are built again when it is ready. The picture is kept, so creating the PDF afterwards does not pay for it again.
 - Changing the cover photo or its style starts the cover's own position and zoom afresh.
 
 ### 7. Create the PDF
@@ -93,6 +98,7 @@ The Settings page holds the rules: how many articles an edition has, the order o
 | A text change is "Not kept" | Shorten or lengthen the text as the message says, or press Cancel. |
 | A photo will not move | Read the line under the zoom control: it says which way the picture has room. Zoom in to move it further. |
 | The pages on the Design tab do not appear | Press **Reload**. If it still fails, create the PDF: its message says what is wrong. |
+| A notice keeps counting seconds though the work looks done | It stops by itself within half a minute. If the page then looks out of date, reload it. |
 | The Design tab says the AI cover could not be painted | Read the reason it gives, then press **Try again**, or choose another style on the Cover tab. |
 | The PDF is "out of date" straight after it was created | Something was changed while it was being made. Create it again. |
 | "Could not find Chrome" when creating a PDF | On the server, in the app folder: `npx puppeteer browsers install chrome`. |

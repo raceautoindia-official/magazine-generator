@@ -6,7 +6,7 @@ import { Elapsed } from "../../elapsed";
 import { useJob } from "../../use-job";
 import { paintAiCover } from "./actions";
 import { dragFraming, framingCss, MAX_ZOOM, tidyFraming, type Framing } from "@/lib/framing";
-import { chooseFramePicture, frameChoices, reportDesignWait, resetArticleText, resetFrameAt, saveFrameAt, uploadPicture, type PictureChoice } from "./design-actions";
+import { chooseFramePicture, frameChoices, resetArticleText, resetFrameAt, saveFrameAt, uploadPicture, type PictureChoice } from "./design-actions";
 import { TextEditor, type PageShape } from "./text-editor";
 import { useUnsaved } from "./unsaved";
 
@@ -127,6 +127,7 @@ export function DesignPanel({
   articles,
   version,
   coverJob,
+  coverChoice,
   canPaint,
 }: {
   id: number;
@@ -139,16 +140,19 @@ export function DesignPanel({
   version: string;
   /** The AI cover is being painted already (started from this tab, perhaps in another window). */
   coverJob: number | null;
+  /** Which photo and style the cover is set to: painting is started from here once for each. */
+  coverChoice: string;
   /** An OpenAI key is set, so an AI cover can be painted. */
   canPaint: boolean;
 }) {
   const router = useRouter();
   const unsaved = useUnsaved();
-  const [painted, paint, painting] = useJob<{ painted: boolean; note: string | null }>(paintAiCover, coverJob);
+  const [painted, paint, painting] = useJob<{ painted: boolean; note: string | null }>(paintAiCover, coverJob, `cover:${id}`);
   const holder = useRef<HTMLDivElement>(null);
   const controls = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
-  // The page is heavy (every photo of the magazine), so it is loaded when this tab is first opened, not with the edition.
+  // Building the pages fetches every photo of the magazine and, the first time, has Claude look at them. It is
+  // never started by opening the tab: the person presses the button. Once built, the pages are kept up to date.
   const [wanted, setWanted] = useState(false);
   /** This tab is the one on screen. */
   const [visible, setVisible] = useState(false);
@@ -156,9 +160,11 @@ export function DesignPanel({
   const [status, setStatus] = useState<"loading" | "ready" | "failed" | "signed-out">("loading");
   /** The version of the edition the pages on screen were built from. */
   const [shownVersion, setShownVersion] = useState(version);
-  /** The pages must be built again as soon as nothing is being edited (the AI cover has arrived). */
-  const [again, setAgain] = useState(false);
-  const [seenPaint, setSeenPaint] = useState<number | undefined>(undefined);
+  /**
+   * Set a moment after the cover was updated, to the count of builds at that time. A new cover normally changes
+   * the edition's version, which builds the pages again; if no build has followed, one is started.
+   */
+  const [again, setAgain] = useState<number | null>(null);
   /** The cover is to be an AI picture that is not painted yet. */
   const [coverPending, setCoverPending] = useState(false);
   const [box, setBox] = useState({ width: 900, height: 640 });
@@ -176,17 +182,21 @@ export function DesignPanel({
   const editable = draft && !unsaved;
   const spreads = pageCount > 0 ? Math.floor(pageCount / 2) + 1 : 0;
 
-  // The AI cover has been painted (or could not be): the pages are built again to show it.
-  if (painted?.at !== undefined && painted.at !== seenPaint) {
-    setSeenPaint(painted.at);
-    if (!painted.error) setAgain(true);
+  // Something changed outside this tab (the articles, an advert, the foreword, the cover, a newly painted cover).
+  // Pages that were built are then built again by themselves, but never under the person's hands: while a photo or
+  // a text is being edited it waits until that is finished, and while the article list has unsaved changes it waits
+  // for those to be saved or undone, since the pages would show a list the person is no longer looking at.
+  if (again !== null) {
+    setAgain(null);
+    if (again === reload && wanted && !unsaved && selected === null && chooser === null && editing === null) {
+      setStatus("loading");
+      setSaved("");
+      setReload((count) => count + 1);
+    }
   }
-  // Something changed outside this tab, or the cover arrived. The pages are built again by themselves, but never
-  // under the person's hands: while a photo or a text is being edited it waits until that is finished.
-  const outdated = version !== shownVersion || again;
-  if (outdated && visible && wanted && selected === null && chooser === null && editing === null) {
+  const outdated = wanted && version !== shownVersion;
+  if (outdated && visible && !unsaved && selected === null && chooser === null && editing === null) {
     setShownVersion(version);
-    setAgain(false);
     setStatus("loading");
     setSaved("");
     setReload((count) => count + 1);
@@ -237,11 +247,7 @@ export function DesignPanel({
   useEffect(() => {
     const element = holder.current;
     if (!element) return;
-    const observer = new IntersectionObserver((entries) => {
-      const on = entries.some((entry) => entry.isIntersecting);
-      setVisible(on);
-      if (on) setWanted(true);
-    });
+    const observer = new IntersectionObserver((entries) => setVisible(entries.some((entry) => entry.isIntersecting)));
     observer.observe(element);
     return () => observer.disconnect();
   }, [hasArticles]);
@@ -319,11 +325,24 @@ export function DesignPanel({
   };
 
   // What the handlers inside the magazine page call: always the latest of the functions above.
-  const latest = useRef({ editable, selected, spread, change, deselect, turn, busy: false, painting, version });
+  const latest = useRef({ editable, selected, spread, change, deselect, turn, busy: false, painting, coverChoice, reload });
   useEffect(() => {
-    latest.current = { editable, selected, spread, change, deselect, turn, busy: chooser !== null || editing !== null, painting, version };
+    latest.current = { editable, selected, spread, change, deselect, turn, busy: chooser !== null || editing !== null, painting, coverChoice, reload };
   });
-  /** The versions of the edition for which painting the cover was started from here: once each, never in a loop. */
+  const paintedAt = painted?.error ? undefined : painted?.at;
+  useEffect(() => {
+    if (paintedAt === undefined) return;
+    const builds = latest.current.reload;
+    const timer = window.setTimeout(() => setAgain(builds), 3000);
+    return () => window.clearTimeout(timer);
+  }, [paintedAt]);
+  /** Starts building the pages: the person's own press, never the opening of the tab. */
+  const build = () => {
+    setShownVersion(version);
+    setStatus("loading");
+    setWanted(true);
+  };
+  /** The cover choices for which painting was started from here: once each, never in a loop. */
   const paintTried = useRef(new Set<string>());
   const startPainting = () => {
     const data = new FormData();
@@ -468,12 +487,6 @@ export function DesignPanel({
         setStatus("ready");
         const pending = view.document.querySelector('meta[name="mg-cover-pending"]')?.getAttribute("content") === "1";
         setCoverPending(pending);
-        // The cover this edition is to have is painted now, once, so that it is seen here as it will print.
-        const now = latest.current;
-        if (pending && draft && canPaint && !now.painting && !paintTried.current.has(now.version)) {
-          paintTried.current.add(now.version);
-          startPainting();
-        }
         // The whole wait, from asking for the pages to seeing them, goes into the edition's processing time.
         let steps: unknown = [];
         try {
@@ -481,9 +494,27 @@ export function DesignPanel({
         } catch {
           // Without the server's steps the wait is still recorded, as one figure.
         }
-        void reportDesignWait(id, Math.round(view.performance.now()), steps).then((recorded) => {
-          if (recorded) router.refresh();
-        });
+        // A plain request with a time limit, apart from the page's actions: it can never hold up what follows.
+        void fetch(`/editions/${id}/design/wait`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ waited: Math.round(view.performance.now()), steps }),
+          signal: AbortSignal.timeout(8000),
+        })
+          .then((response) => (response.ok ? (response.json() as Promise<{ recorded?: boolean }>) : { recorded: false }))
+          .then(
+            (answer) => {
+              if (answer.recorded && !latest.current.painting) router.refresh();
+            },
+            () => undefined,
+          );
+        // The cover this edition is to have is painted now, once for each choice of cover, so that it is seen here
+        // as it will print.
+        const now = latest.current;
+        if (pending && draft && canPaint && !now.painting && !paintTried.current.has(now.coverChoice)) {
+          paintTried.current.add(now.coverChoice);
+          startPainting();
+        }
       } else if (report?.error || tries++ > 1200) {
         window.clearInterval(wait);
         setStatus("failed");
@@ -617,7 +648,7 @@ export function DesignPanel({
               <option value="real">real size</option>
             </select>
           </label>
-          <button type="button" onClick={refresh} title="Build the pages again from what is saved" className={plain}>
+          <button type="button" onClick={refresh} disabled={!wanted || unsaved} title={unsaved ? "Save or undo the changes to the article list first" : "Build the pages again from what is saved"} className={plain}>
             Reload
           </button>
         </div>
@@ -679,8 +710,14 @@ export function DesignPanel({
             {!draft
               ? "This edition is finished, so the pages can only be looked at. Reopen it to change them."
               : unsaved
-                ? "The article list has changes that are not saved. Save or undo them on the Articles tab; the pages can be edited again after that."
-                : "Click a photo to move, zoom or change it. Click a headline or paragraph to edit the text. Changes apply to this edition only."}
+                ? wanted
+                  ? "The article list has changes that are not saved, so these pages show the list as it was saved. Save or undo the changes on the Articles tab; the pages are then built again and can be edited."
+                  : "The article list has changes that are not saved. Save or undo them on the Articles tab before building the pages."
+                : !wanted
+                  ? "The pages are not built yet. Press “Build the pages” below."
+                  : outdated
+                    ? "The edition was changed elsewhere; the pages are being brought up to date."
+                    : "Click a photo to move, zoom or change it. Click a headline or paragraph to edit the text. Changes apply to this edition only."}
           </p>
         )}
       </div>
@@ -694,7 +731,7 @@ export function DesignPanel({
       {/* The cover: said plainly whenever what is on screen is not yet what will print. */}
       {draft && painting ? (
         <p role="status" className="mt-3 rounded border border-sky-300 bg-sky-50 px-4 py-3 text-sm text-sky-950" data-cover-status="painting">
-          <span className="font-medium">The AI is painting the cover.</span> It takes about half a minute and is one request to your OpenAI account; the picture is kept and used by the PDF too. Until it is ready the cover shows the photo on a blurred background. You can go on working.
+          <span className="font-medium">The cover is being updated.</span> When the AI paints a new picture this takes about half a minute and is one request to your OpenAI account; the picture is kept and used by the PDF too. Until it is ready the cover shows the photo on a blurred background. You can go on working.
           <span className="ml-2 rounded bg-white/70 px-2 py-0.5 font-medium">
             <Elapsed /> so far
           </span>
@@ -731,21 +768,43 @@ export function DesignPanel({
       ) : null}
 
       <div ref={holder} className={`relative mt-3 rounded bg-zinc-600 ${size === "real" ? "overflow-x-auto" : "overflow-hidden"}`} style={{ minHeight: 320 }}>
-        {status !== "ready" && (
+        {!wanted && (
+          <div className="flex min-h-80 flex-col items-center justify-center gap-4 px-6 py-10 text-center text-white" data-design-start>
+            <p className="max-w-xl text-sm">
+              This shows the magazine as it will print, two pages at a time, built from what is saved: articles, adverts, foreword and cover.
+              {draft ? " You can then move and zoom the photos, change them, and edit the text." : ""}
+            </p>
+            <button
+              type="button"
+              onClick={build}
+              disabled={unsaved}
+              title={unsaved ? "Save or undo the changes to the article list first" : undefined}
+              className="rounded bg-white px-6 py-3 text-base font-bold text-neutral-900 hover:bg-neutral-200 disabled:opacity-50"
+            >
+              Build the pages
+            </button>
+            <p className="max-w-xl text-xs text-zinc-300">
+              {unsaved
+                ? "The article list has changes that are not saved. Save or undo them on the Articles tab first: the pages are built from the saved list."
+                : `It takes a few seconds; the first time for an edition up to a minute, while its photos are fetched and Claude looks at them.${
+                    draft && canPaint ? " If the cover is set to be stretched with AI and is not painted yet, it is painted as well (one request to your OpenAI account)." : ""
+                  }`}
+            </p>
+          </div>
+        )}
+        {wanted && status !== "ready" && (
           <p role="status" className="absolute inset-x-0 top-0 z-10 bg-zinc-800/90 px-4 py-3 text-center text-sm text-white" data-design-wait={status}>
             {status === "signed-out" ? (
               "You have been signed out (a session lasts 12 hours). Sign in again in another tab, come back here and press “Reload”. What you changed here is already saved."
             ) : status === "failed" ? (
               "The pages could not be shown. Press “Reload”; if it keeps failing, create the PDF to see what is wrong."
-            ) : wanted ? (
+            ) : (
               <>
                 Building the pages… a few seconds, longer the first time while the photos are fetched.
                 <span className="ml-2 rounded bg-white/15 px-2 py-0.5 font-medium">
                   <Elapsed key={`${reload}`} /> so far
                 </span>
               </>
-            ) : (
-              "The pages are built when this tab is opened."
             )}
           </p>
         )}

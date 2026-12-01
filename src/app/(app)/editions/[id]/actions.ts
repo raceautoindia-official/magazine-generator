@@ -6,7 +6,7 @@ import { currentUser, requireUser } from "@/lib/auth";
 import { saveForeword, writeForeword } from "@/lib/ai/foreword";
 import { getEdition } from "@/lib/editions";
 import { setManualKind } from "@/lib/magazine/extras";
-import { chooseCover, keepFinishedCopy, paintCover, renderEdition, setCoverStyle } from "@/lib/magazine/render";
+import { chooseCover, keepFinishedCopy, keepRejectedCover, renderEdition, setCoverStyle, updateCover } from "@/lib/magazine/render";
 import { EditError, finishEdition, isDraft, markStale, reopenEdition, saveArticles } from "@/lib/review";
 import { recordTiming, Timer } from "@/lib/timing";
 import { activeJob, startJob } from "@/lib/jobs";
@@ -35,20 +35,22 @@ function messageOf(error: unknown, fallback: string): string {
 /** One PDF is made per edition at a time; everything that prints an edition shares this key. */
 const pdfKey = (id: number) => `pdf:${id}`;
 const BUSY = "A PDF is being created for this edition right now. Wait for it to finish, then try again.";
-/** The AI cover painted for the Design tab, before or apart from a PDF. */
+/** Everything that changes the cover or paints it shares this key: one such run per edition at a time. */
 const coverKey = (id: number) => `cover:${id}`;
-const PAINTING = "The AI cover of this edition is being painted right now. Wait for it to finish (about half a minute), then try again.";
+const PAINTING = "The cover of this edition is being updated right now. Wait for it to finish (about half a minute when the AI paints), then try again.";
 
 /**
- * Paints the AI cover the edition is waiting for, in the background, so the Design tab can show the cover as it
- * will print. The picture is kept, so the PDF made later does not pay for it again.
+ * Paints the AI cover the edition is waiting for, in the background, so the Cover and Design tabs show the cover
+ * as it will print. The picture is kept, so the PDF made later does not pay for it again.
  */
 export async function paintAiCover(formData: FormData): Promise<Started> {
   const user = await requireUser();
   const id = editionId(formData);
   if (!id) return { error: "Unknown edition." };
   if (!(await isDraft(id))) return { error: LOCKED };
-  const { id: job } = await startJob({ kind: "cover", key: coverKey(id), label: "Painting the AI cover", editionId: id, by: user.email }, () => paintCover(id, user.email));
+  const { id: job } = await startJob({ kind: "cover", key: coverKey(id), label: "Painting the AI cover", editionId: id, by: user.email }, () => updateCover(id, "AI cover painted", user.email));
+  // Every part of the page that shows the cover follows this run.
+  revalidatePath(`/editions/${id}`);
   return { job };
 }
 
@@ -109,6 +111,7 @@ export async function storeForeword(_previous: ForewordState, formData: FormData
 /**
  * How the cover photo is fitted to the tall page: extended by AI, on a blurred
  * background, or cropped. "repaint" asks for a new AI picture (one paid request).
+ * The cover is brought up to date in the background; the PDF is not created here.
  */
 export async function changeCoverStyle(formData: FormData): Promise<Started> {
   const user = await requireUser();
@@ -121,14 +124,27 @@ export async function changeCoverStyle(formData: FormData): Promise<Started> {
   if ((await activeJob(pdfKey(id))) !== null) return { error: BUSY };
   if ((await activeJob(coverKey(id))) !== null) return { error: PAINTING };
   const repaint = Boolean(formData.get("repaint"));
-  const { id: job } = await startJob({ kind: "pdf", key: pdfKey(id), label: repaint ? "Painting a new cover" : "Changing the cover style", editionId: id, by: user.email }, async () => {
-    const result = await setCoverStyle(id, style.data, repaint, user.email);
-    return { pages: result.pageCount, notes: result.notes, ms: result.ms };
-  });
+  const { id: job } = await startJob({ kind: "cover", key: coverKey(id), label: repaint ? "Painting a new cover" : "Changing the cover style", editionId: id, by: user.email }, () =>
+    setCoverStyle(id, style.data, repaint, user.email),
+  );
+  revalidatePath(`/editions/${id}`);
   return { job };
 }
 
-/** Cover photo and headline chosen by hand; the PDF is created again with them. */
+/** Uses the AI picture that Claude's check found faulty, because the person has looked at it and finds it good. */
+export async function keepRejectedAiCover(formData: FormData): Promise<Started> {
+  const user = await requireUser();
+  const id = editionId(formData);
+  if (!id) return { error: "Unknown edition." };
+  if (!(await isDraft(id))) return { error: LOCKED };
+  if ((await activeJob(pdfKey(id))) !== null) return { error: BUSY };
+  if ((await activeJob(coverKey(id))) !== null) return { error: PAINTING };
+  const { id: job } = await startJob({ kind: "cover", key: coverKey(id), label: "Using the AI cover as painted", editionId: id, by: user.email }, () => keepRejectedCover(id, user.email));
+  revalidatePath(`/editions/${id}`);
+  return { job };
+}
+
+/** Cover photo and headline chosen by hand. The cover is brought up to date in the background; the PDF is not created here. */
 export async function pickCover(formData: FormData): Promise<Started> {
   const user = await requireUser();
   const id = editionId(formData);
@@ -144,10 +160,8 @@ export async function pickCover(formData: FormData): Promise<Started> {
   if ((await activeJob(pdfKey(id))) !== null) return { error: BUSY };
   if ((await activeJob(coverKey(id))) !== null) return { error: PAINTING };
   const line = String(formData.get("line") ?? "");
-  const { id: job } = await startJob({ kind: "pdf", key: pdfKey(id), label: "Changing the cover", editionId: id, by: user.email }, async () => {
-    const result = await chooseCover(id, postId, line, user.email);
-    return { pages: result.pageCount, notes: result.notes, ms: result.ms };
-  });
+  const { id: job } = await startJob({ kind: "cover", key: coverKey(id), label: "Changing the cover", editionId: id, by: user.email }, () => chooseCover(id, postId, line, user.email));
+  revalidatePath(`/editions/${id}`);
   return { job };
 }
 

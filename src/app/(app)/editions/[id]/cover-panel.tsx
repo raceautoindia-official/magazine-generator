@@ -1,17 +1,25 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useJob } from "../../use-job";
-import { formatDuration } from "@/lib/duration";
 import { Elapsed } from "../../elapsed";
-import { changeCoverStyle, pickCover, type PdfState } from "./actions";
+import { changeCoverStyle, pickCover, keepRejectedAiCover } from "./actions";
 import { UNSAVED_MESSAGE, useUnsaved } from "./unsaved";
 
 const MODE_TEXT: Record<string, string> = {
   crop: "The photo is cropped to fill the page.",
   full: "The whole photo is shown across the page, with a blurred copy of itself above and below.",
   "ai-extend": "The photo was extended above and below by AI, so it fills the page. The photo itself is the original.",
+  "ai-pending": "To be stretched with AI. That picture is not painted yet, so the photo is shown on a blurred copy of itself for now.",
+  "ai-rejected": "The AI picture was painted, but the check found a fault in it, so the photo is shown on a blurred copy of itself. See below.",
 };
+
+/** What a run that brings the cover up to date answers. */
+type Updated = { painted: boolean; note: string | null };
+
+/** An A4 page at 96 dots to the inch, and the width it is shown at here. */
+const PAGE = { width: 793.7, height: 1122.5 };
+const SHOWN = 288;
 
 type Style = "ai" | "blur" | "crop";
 const STYLES: { key: Style; name: string; text: string }[] = [
@@ -31,7 +39,7 @@ const STYLES: { key: Style; name: string; text: string }[] = [
     text: "A tall slice of the photo around its subject. No AI, but a wide vehicle may lose its ends.",
   },
 ];
-const styleOfMode = (mode: string | null): Style | null => (mode === "ai-extend" ? "ai" : mode === "full" ? "blur" : mode === "crop" ? "crop" : null);
+const styleOfMode = (mode: string | null): Style | null => (mode === "ai-extend" || mode === "ai-pending" || mode === "ai-rejected" ? "ai" : mode === "full" ? "blur" : mode === "crop" ? "crop" : null);
 
 const button = "rounded border border-neutral-400 bg-white px-4 py-2 text-sm font-medium hover:bg-neutral-100 disabled:opacity-50";
 
@@ -43,21 +51,28 @@ export function CoverPanel({
   mode,
   style,
   canExtend,
-  version,
   locked,
   pick,
   onCover,
   line,
   choices,
+  stamp,
+  coverJob,
+  rejected,
 }: {
   id: number;
-  /** False until the first PDF exists; there is no cover picture before that. */
+  /** The edition has articles, so it has a cover. */
   hasCover: boolean;
+  /** Changes whenever the cover would look different: the picture shown here is then built again. */
+  stamp: string;
+  /** The cover is being updated already (from this tab or the Design tab). */
+  coverJob: number | null;
+  /** The AI picture painted for this cover that Claude's check found faulty: the reason, and the picture when it was kept. */
+  rejected: { reason: string; picture: string | null } | null;
   mode: string | null;
   /** The style a person chose; null while the default is in use. */
   style: Style | null;
   canExtend: boolean;
-  version: string;
   /** A finished edition cannot be changed. */
   locked: boolean;
   /** Article picked by hand, or null when the cover photo is chosen automatically. */
@@ -68,11 +83,36 @@ export function CoverPanel({
   /** Included articles that have a photo, in page order. */
   choices: CoverChoice[];
 }) {
-  const [extended, extend, extending] = useJob<NonNullable<PdfState>>(changeCoverStyle);
-  const [picked, choose, choosing] = useJob<NonNullable<PdfState>>(pickCover);
-  // Both buttons create the PDF again, which must not happen from a list that has unsaved changes.
+  // Either button, or the Design tab, may have started the run that is going; both follow it.
+  const [extended, extend, extending] = useJob<Updated>(changeCoverStyle, coverJob, `cover:${id}`);
+  const [picked, choose, choosing] = useJob<Updated>(pickCover, coverJob, `cover:${id}`);
+  const [kept, keep, keeping] = useJob<Updated>(keepRejectedAiCover, coverJob, `cover:${id}`);
+  // The cover is chosen from the saved article list, so not while that list has unsaved changes.
   const unsaved = useUnsaved();
-  const busy = extending || choosing;
+  const busy = extending || choosing || keeping;
+
+  // The cover as it will print, built from what is saved. It is shown by itself once the cover is known (after the
+  // pages were built, a cover was chosen or a PDF was made); before that, finding it means fetching and looking at
+  // the edition's photos, which is only done when asked for.
+  const figure = useRef<HTMLElement>(null);
+  const [onScreen, setOnScreen] = useState(false);
+  const [asked, setAsked] = useState(false);
+  const [shown, setShown] = useState<"loading" | "ready" | "failed">("loading");
+  const [shownFor, setShownFor] = useState(stamp);
+  if (stamp !== shownFor) {
+    setShownFor(stamp);
+    setShown("loading");
+  }
+  useEffect(() => {
+    const element = figure.current;
+    if (!element) return;
+    const observer = new IntersectionObserver((entries) => setOnScreen(entries.some((entry) => entry.isIntersecting)));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const preview = hasCover && !unsaved && (mode !== null || asked);
+  const [everOnScreen, setEverOnScreen] = useState(false);
+  if (onScreen && !everOnScreen) setEverOnScreen(true);
 
   const [selected, setSelected] = useState<number | null>(pick);
   const [text, setText] = useState(line);
@@ -94,30 +134,60 @@ export function CoverPanel({
   }
 
   const changed = selected !== pick || text.trim() !== line.trim();
-  const shown = choices.find((choice) => choice.postId === selected) ?? null;
+  const chosen = choices.find((choice) => choice.postId === selected) ?? null;
   const current = choices.find((choice) => choice.postId === onCover) ?? null;
-  const stamp = encodeURIComponent(`${version}-${extended?.at ?? ""}-${picked?.at ?? ""}`);
-  const error = extended?.error || picked?.error;
+  const error = extended?.error || picked?.error || kept?.error;
+  const latest = [extended, picked, kept].filter((result) => result?.at !== undefined).sort((a, b) => (b?.at ?? 0) - (a?.at ?? 0))[0];
 
   return (
     <section className="rounded border border-neutral-300 bg-white p-5">
       <h2 className="text-lg font-bold">Cover</h2>
       <div className="mt-4 grid gap-8 lg:grid-cols-[auto_1fr]">
-        <figure className="w-72">
-          <figcaption className="mb-2 text-sm font-medium">The cover now</figcaption>
-          <div className="relative">
-            {hasCover ? (
-              // eslint-disable-next-line @next/next/no-img-element -- served by a protected route, not a static asset
-              <img key={stamp} src={`/editions/${id}/cover?v=${stamp}`} alt="Cover of this edition" className="w-72 border border-neutral-300" />
+        <figure className="w-72" ref={figure} data-cover-figure>
+          <figcaption className="mb-2 text-sm font-medium">The cover as it will print</figcaption>
+          <div className="relative overflow-hidden border border-neutral-300 bg-neutral-100" style={{ width: SHOWN, height: Math.round((SHOWN * PAGE.height) / PAGE.width) }}>
+            {preview && everOnScreen ? (
+              <>
+                <iframe
+                  key={stamp}
+                  src={`/editions/${id}/design/frame?part=cover&v=${encodeURIComponent(stamp)}`}
+                  title="Cover of this edition"
+                  tabIndex={-1}
+                  data-cover-preview={shown}
+                  onLoad={(event) => {
+                    const doc = event.currentTarget.contentDocument;
+                    setShown(doc?.querySelector(".page.cover") ? "ready" : "failed");
+                  }}
+                  className="pointer-events-none absolute left-0 top-0 origin-top-left border-0"
+                  style={{ width: PAGE.width, height: PAGE.height, transform: `scale(${SHOWN / PAGE.width})`, visibility: shown === "ready" ? "visible" : "hidden" }}
+                />
+                {shown !== "ready" && !busy && (
+                  <p className="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-neutral-700">
+                    {shown === "failed" ? "The cover could not be shown. Reload the page; if you were signed out, sign in again." : "Building the cover…"}
+                  </p>
+                )}
+              </>
             ) : (
-              <div className="flex aspect-[210/297] w-72 items-center justify-center border border-dashed border-neutral-400 bg-neutral-100 p-6 text-center text-sm text-neutral-700">
-                The cover appears here when the PDF has been created. Before that, see it under “Design the pages”.
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-neutral-700">
+                {!hasCover ? (
+                  "Include some articles first; the cover is made from one of their photos."
+                ) : unsaved ? (
+                  "The article list has unsaved changes. Save or undo them to see the cover."
+                ) : (
+                  <>
+                    <span>The cover is not worked out yet. Showing it fetches the edition&apos;s photos and has Claude look at them, which takes up to a minute the first time.</span>
+                    <button type="button" onClick={() => setAsked(true)} className={button}>
+                      Show the cover
+                    </button>
+                  </>
+                )}
               </div>
             )}
             {busy && (
-              <div className="absolute inset-0 flex items-center justify-center bg-white/80 p-4 text-center text-sm font-medium">
+              <div className="absolute inset-0 flex items-center justify-center bg-white/85 p-4 text-center text-sm font-medium" data-cover-busy>
                 <span>
-                  {choosing ? "Putting the new photo on the cover and creating the PDF again…" : "Changing the cover and creating the PDF again…"}
+                  Updating the cover…
+                  <span className="mt-1 block text-xs font-normal text-neutral-700">A few seconds; about half a minute when the AI paints a new picture.</span>
                   <span className="mt-2 block text-base">
                     <Elapsed />
                   </span>
@@ -125,7 +195,7 @@ export function CoverPanel({
               </div>
             )}
           </div>
-          {hasCover && <p className="mt-2 text-sm text-neutral-700">{(mode && MODE_TEXT[mode]) || "Chosen automatically from the opening articles."}</p>}
+          {hasCover && <p className="mt-2 text-sm text-neutral-700">{(mode && MODE_TEXT[mode]) || "The photo is chosen automatically from the opening articles."}</p>}
           {current && <p className="mt-1 text-sm text-neutral-700">Photo from: {current.title}</p>}
         </figure>
 
@@ -137,12 +207,12 @@ export function CoverPanel({
             </p>
 
             <div className="mt-3 rounded border border-neutral-300 bg-neutral-100 p-3">
-              {shown ? (
+              {chosen ? (
                 <>
                   {/* eslint-disable-next-line @next/next/no-img-element -- a stored post image on the site's own bucket */}
-                  <img src={shown.image} alt="" className="max-h-72 w-full rounded object-contain" />
+                  <img src={chosen.image} alt="" className="max-h-72 w-full rounded object-contain" />
                   <p className="mt-2 text-sm">
-                    <span className="font-medium">Selected:</span> {shown.title}
+                    <span className="font-medium">Selected:</span> {chosen.title}
                     {selected === onCover && !changed && " (this is the cover now)"}
                   </p>
                 </>
@@ -199,7 +269,7 @@ export function CoverPanel({
                   value={text}
                   onChange={(event) => setText(event.target.value)}
                   maxLength={255}
-                  placeholder={shown?.title ?? current?.title ?? "The article's own headline"}
+                  placeholder={chosen?.title ?? current?.title ?? "The article's own headline"}
                   className="mt-1 block w-full rounded border border-neutral-300 px-3 py-2 text-sm"
                 />
                 <span className="mt-1 block text-xs text-neutral-600">Leave empty to print the headline of the article the photo comes from.</span>
@@ -208,10 +278,10 @@ export function CoverPanel({
                 <button
                   type="submit"
                   disabled={busy || unsaved || !changed}
-                  title={unsaved ? UNSAVED_MESSAGE : !changed ? "Choose another photo or change the headline first" : "Creates the PDF again with this cover"}
+                  title={unsaved ? UNSAVED_MESSAGE : !changed ? "Choose another photo or change the headline first" : "Updates the cover. The PDF is not created here: do that when you are done."}
                   className="rounded bg-neutral-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
                 >
-                  {choosing ? "Creating the PDF again, up to a minute…" : "Put this on the cover"}
+                  {choosing ? "Updating the cover…" : "Put this on the cover"}
                 </button>
                 {changed && !busy && (
                   <button type="button" onClick={() => (setSelected(pick), setText(line))} className={button}>
@@ -254,12 +324,12 @@ export function CoverPanel({
                 <button
                   type="submit"
                   disabled={busy || unsaved || wanted === inUse || changed}
-                  title={changed ? "Put the selected photo on the cover first" : unsaved ? UNSAVED_MESSAGE : wanted === inUse ? "This style is already in use" : "Creates the PDF again with this style"}
+                  title={changed ? "Put the selected photo on the cover first" : unsaved ? UNSAVED_MESSAGE : wanted === inUse ? "This style is already in use" : "Updates the cover in this style. The PDF is not created here."}
                   className="rounded bg-neutral-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
                 >
-                  {extending ? "Creating the PDF again, up to two minutes…" : "Use this style"}
+                  {extending ? "Updating the cover…" : "Use this style"}
                 </button>
-                {inUse === "ai" && wanted === "ai" && canExtend && hasCover && (
+                {inUse === "ai" && wanted === "ai" && canExtend && hasCover && mode !== null && (
                   <button
                     type="submit"
                     name="repaint"
@@ -274,9 +344,40 @@ export function CoverPanel({
               </div>
               <p className="mt-2 max-w-2xl text-xs text-neutral-600">
                 The AI picture is made once for each cover photo (one request charged to your OpenAI account, about half a minute) and is then
-                reused every time the PDF is created. Look at the result before publishing.
+                reused every time the PDF is created. Look at the result before publishing. Changing the cover does not create the PDF: press
+                &ldquo;Create the PDF&rdquo; at the top when you are done.
               </p>
             </form>
+
+            {rejected && !busy && (
+              <div className="mt-6 rounded border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950" data-rejected-cover>
+                <h3 className="font-bold">The AI picture was painted, but is not used</h3>
+                <p className="mt-1">
+                  Claude checks every AI cover and found this: <span className="font-medium">{rejected.reason}</span>. So the cover shows the photo on a blurred background instead. The check can be
+                  wrong: look at the picture and decide.
+                </p>
+                {rejected.picture ? (
+                  <div className="mt-3 flex flex-wrap items-start gap-4">
+                    <a href={rejected.picture} target="_blank" rel="noreferrer" title="Open the picture at full size in a new tab">
+                      {/* eslint-disable-next-line @next/next/no-img-element -- served by this app to signed-in users only */}
+                      <img src={rejected.picture} alt="The AI cover that was painted" className="w-44 border border-amber-300" />
+                    </a>
+                    <form action={keep} className="min-w-0 flex-1">
+                      <input type="hidden" name="id" value={id} />
+                      <p>Click the picture to see it at full size. Look above and below the photo for repeated parts, joins and warped shapes.</p>
+                      <div className="mt-3 flex flex-wrap gap-3">
+                        <button type="submit" disabled={unsaved || changed} title={changed ? "Put the selected photo on the cover first" : unsaved ? UNSAVED_MESSAGE : "Prints this picture as the cover. Nothing more is charged."} className="rounded bg-neutral-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
+                          Use this picture anyway
+                        </button>
+                      </div>
+                      <p className="mt-2 text-xs">Or press &ldquo;Paint a new version&rdquo; above for another try (one more request to OpenAI), or choose another style or photo.</p>
+                    </form>
+                  </div>
+                ) : (
+                  <p className="mt-2">The picture itself was not kept (it was painted before pictures were kept). Press &ldquo;Paint a new version&rdquo; above to have one painted; if the check objects again, you can then use it all the same.</p>
+                )}
+              </div>
+            )}
 
             {unsaved && <p className="mt-3 rounded bg-amber-50 px-3 py-2 text-sm text-amber-900">{UNSAVED_MESSAGE}</p>}
             {error && !busy && (
@@ -284,14 +385,9 @@ export function CoverPanel({
                 {error}
               </p>
             )}
-            {(extended?.pages !== undefined || picked?.pages !== undefined) && !busy && !error && !changed && (
-              <p role="status" className="mt-3 text-sm text-green-800">
-                Cover changed and the PDF created again
-                {(() => {
-                  const latest = [extended, picked].filter((result) => result?.ms !== undefined).sort((a, b) => (b?.at ?? 0) - (a?.at ?? 0))[0];
-                  return latest?.ms !== undefined ? ` in ${formatDuration(latest.ms)}` : "";
-                })()}
-                .
+            {latest && !busy && !error && !changed && (
+              <p role="status" className={`mt-3 text-sm ${latest.note ? "rounded bg-amber-50 px-3 py-2 text-amber-900" : "text-green-800"}`} data-cover-result>
+                {latest.note ?? "The cover is updated. It is shown on the left and under “Design the pages”; create the PDF to print it."}
               </p>
             )}
           </div>

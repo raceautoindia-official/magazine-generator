@@ -12,7 +12,7 @@ import { getForeword } from "@/lib/ai/foreword";
 import { imageAiAvailable } from "@/lib/ai/openai-image";
 import { storedTypes } from "@/lib/ai/types";
 import { extraImageStates, publicImageUrl } from "@/lib/magazine/extras";
-import { articleText, coverState, readerIndex } from "@/lib/magazine/render";
+import { articleText, coverState, readerIndex, rejectedCover } from "@/lib/magazine/render";
 import { frameEdits, parseFrame, textEdits } from "@/lib/design";
 import { advertSuggestions, editionAdverts } from "@/lib/advert-placement";
 import { sizeSpec } from "@/lib/advert-sizes";
@@ -192,6 +192,17 @@ export default async function EditionPage({ params }: PageProps<"/editions/[id]"
     )
     .digest("hex")
     .slice(0, 16);
+  // The AI picture that was painted and found faulty, for the person to look at and use if they find it good.
+  const rejected = draft && cover.mode === "ai-rejected" ? await rejectedCover(edition.id) : null;
+  // The run that is updating or painting the cover now, if any: the Cover and Design tabs both follow it.
+  const coverJob = draft ? await activeJob(`cover:${edition.id}`) : null;
+  // Changes whenever the cover would look different: its choice and style, where it was moved on the Design tab,
+  // and the headline of its article as edited there.
+  const coverFrame = (await frameEdits(edition.id)).get("cover");
+  const coverStamp = createHash("sha1")
+    .update(JSON.stringify([cover, coverFrame ?? null, designVersion, designChanges.filter((change) => change.kind === "text").map((change) => change.id), edition.updatedAt]))
+    .digest("hex")
+    .slice(0, 16);
   const warnings = edition.warnings.filter((warning) => warning.level === "warning");
   const notes = edition.warnings.filter((warning) => warning.level !== "warning");
 
@@ -318,11 +329,13 @@ export default async function EditionPage({ params }: PageProps<"/editions/[id]"
           <>
             <CoverPanel
               id={edition.id}
-              hasCover={edition.pageCount !== null}
+              hasCover={included.some((article) => article.post)}
+              stamp={coverStamp}
+              coverJob={coverJob}
+              rejected={rejected}
               mode={cover?.mode ?? null}
               style={cover?.style ?? null}
               canExtend={imageAiAvailable()}
-              version={edition.updatedAt}
               locked={!draft}
               pick={cover?.pick ?? null}
               onCover={cover?.postId ?? null}
@@ -339,7 +352,8 @@ export default async function EditionPage({ params }: PageProps<"/editions/[id]"
             hasArticles={included.some((article) => article.post)}
             changes={designChanges}
             version={designVersion}
-            coverJob={draft ? await activeJob(`cover:${edition.id}`) : null}
+            coverJob={coverJob}
+            coverChoice={`${cover.pick ?? "auto"}|${cover.style ?? "default"}`}
             canPaint={imageAiAvailable()}
             articles={included.flatMap((article) => (article.post ? [{ rowId: article.id, title: article.post.title.trim() }] : []))}
           />

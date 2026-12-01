@@ -65,6 +65,15 @@ export type MagazineModel = {
   fonts: { weight: number; style: "normal" | "italic"; url: string; unicodeRange: string }[];
 };
 
+/**
+ * The size of all running text in the magazine, in points: every article in either layout, and the foreword. An
+ * article's length decides how many pages it takes, never how large its text is set. Only the space between lines
+ * gives a little (see LEADING), which the eye does not notice the way it notices a change of size.
+ */
+export const BODY_SIZE = 10.5;
+/** Line height as a multiple of the size: the usual one, and the tightest used to save a page that would hold a few lines. */
+const LEADING = { usual: 1.34, tight: 1.27 };
+
 /** First page number of the articles: cover, publisher page, foreword, two contents pages come before. */
 export const FIRST_ARTICLE_PAGE = 6;
 
@@ -356,7 +365,7 @@ img { display: block; }
 .fore-head h1 { font-size: 40pt; font-weight: 700; margin-bottom: 26mm; }
 .fore-head h2 { font-size: 21pt; font-weight: 700; }
 .director { width: 64mm; height: 70mm; object-fit: cover; }
-.fore-text { margin-top: 9mm; flex: 1; overflow: hidden; font-size: 10.5pt; line-height: 1.95; text-align: justify; }
+.fore-text { margin-top: 9mm; flex: 1; overflow: hidden; font-size: ${BODY_SIZE}pt; line-height: 1.95; text-align: justify; }
 .fore-text p { margin-bottom: 3mm; }
 .fore-sign { font-size: 15pt; font-weight: 500; line-height: 1.5; padding-top: 6mm; }
 
@@ -393,8 +402,8 @@ img { display: block; }
 /* Solid white plate so any logo stays readable on any photo. */
 .article-logo { position: absolute; top: 12mm; left: 13mm; background: #fff; padding: 2.2mm 3mm; border-radius: 1.2mm; }
 .article-logo img { max-width: 40mm; max-height: 20mm; }
-.panel { position: absolute; top: 0; right: 0; width: 98mm; height: 100%; background: #fff; padding: 14mm 11mm 24mm 11mm; display: flex; flex-direction: column; justify-content: center; }
-.panel-body { max-height: 255mm; overflow: hidden; font-size: 10.5pt; line-height: 1.32; text-align: justify; hyphens: auto; }
+.panel { position: absolute; top: 0; right: 0; width: 98mm; height: 100%; background: #fff; padding: 15mm 11mm 24mm 11mm; display: flex; flex-direction: column; justify-content: flex-start; }
+.panel-body { max-height: 255mm; overflow: hidden; font-size: ${BODY_SIZE}pt; line-height: ${LEADING.usual}; text-align: justify; hyphens: auto; }
 .panel-body p, .columns p { margin-bottom: 0.95em; }
 .panel-body p:last-child, .columns p:last-child { margin-bottom: 0; }
 p.sub { break-after: avoid; margin-bottom: 0.45em; }
@@ -405,7 +414,7 @@ p.sub { break-after: avoid; margin-bottom: 0.45em; }
 .text-head { flex: none; border-bottom: 1.5pt solid #111; padding-bottom: 4mm; margin-bottom: 6mm; }
 .text-head .kicker { color: #e10600; font-size: 8pt; font-weight: 700; letter-spacing: 0.4pt; }
 .text-head h2 { font-size: 19pt; line-height: 1.15; font-weight: 700; margin-top: 1.5mm; }
-.columns { flex: 1; min-height: 0; column-count: 2; column-gap: 8mm; column-fill: auto; overflow: hidden; font-size: 10.5pt; line-height: 1.34; text-align: justify; hyphens: auto; }
+.columns { flex: 1; min-height: 0; column-count: 2; column-gap: 8mm; column-fill: auto; overflow: hidden; font-size: ${BODY_SIZE}pt; line-height: ${LEADING.usual}; text-align: justify; hyphens: auto; }
 /* The article's picture in the space a last text page has left */
 .tail-photo { flex: 1; min-height: 0; margin-top: 7mm; position: relative; overflow: hidden; background: #eef0f2; }
 .tail-photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
@@ -453,6 +462,17 @@ const SCRIPT = `
   const overflowsDown = (el) => el.scrollHeight > el.clientHeight + 1;
   const overflowsAcross = (el) => el.scrollWidth > el.clientWidth + 1;
 
+  const USUAL = ${LEADING.usual};
+  const TIGHT = ${LEADING.tight};
+  // True when the box holds its text at the usual line spacing, or at the tightest one. The size is never changed.
+  function holds(el, overflows) {
+    el.style.lineHeight = String(USUAL);
+    if (!overflows(el)) return true;
+    el.style.lineHeight = String(TIGHT);
+    if (!overflows(el)) return true;
+    el.style.lineHeight = String(USUAL);
+    return false;
+  }
   // Shrinks the font in small steps until the box holds its text. Returns false if it never fits.
   function fit(el, overflows, from, to) {
     for (let size = from; size >= to - 0.001; size -= 0.25) {
@@ -465,10 +485,36 @@ const SCRIPT = `
   const layouts = {};
   const cut = [];
 
+  // Two copies of a paragraph: its text up to a place, and from there on. Bold and italic parts stay as they are.
+  function cutAt(p, offset) {
+    const piece = (first) => {
+      const copy = p.cloneNode(true);
+      const walker = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
+      let seen = 0;
+      let node = walker.nextNode();
+      while (node && seen + node.length < offset) {
+        seen += node.length;
+        node = walker.nextNode();
+      }
+      if (!node || !copy.firstChild) return null;
+      const range = document.createRange();
+      if (first) {
+        range.setStart(node, offset - seen);
+        range.setEndAfter(copy.lastChild);
+      } else {
+        range.setStartBefore(copy.firstChild);
+        range.setEnd(node, offset - seen);
+      }
+      range.deleteContents();
+      return copy.textContent.trim() ? copy : null;
+    };
+    const first = piece(true);
+    const second = piece(false);
+    return first && second ? [first, second] : null;
+  }
   // A paragraph longer than a whole page cannot be moved to the next page in one piece:
-  // split plain-text paragraphs in two at a sentence end. Returns false when it cannot.
+  // it is split in two at a sentence end. Returns false when it cannot be.
   function splitParagraph(p) {
-    if (p.children.length > 0) return false;
     const text = p.textContent;
     const middle = Math.floor(text.length / 2);
     let at = -1;
@@ -478,35 +524,36 @@ const SCRIPT = `
       if (at < 0 || Math.abs(index - middle) < Math.abs(at - middle)) at = index;
     }
     if (at <= 0 || at >= text.length) return false;
-    const rest = p.cloneNode(false);
-    rest.textContent = text.slice(at);
-    p.textContent = text.slice(0, at).trim();
-    p.after(rest);
+    const pieces = cutAt(p, at);
+    if (!pieces) return false;
+    p.replaceWith(pieces[0]);
+    pieces[0].after(pieces[1]);
     return true;
   }
   // Whole paragraphs are moved to the next page, which can leave the foot of a page empty when the paragraph that
   // follows is long. As many of its opening sentences as fit are brought back, and the paragraph continues overleaf.
   function pullBack(box, nextBox) {
     const p = nextBox.firstElementChild;
-    if (!p || p.children.length > 0 || p.classList.contains("sub")) return;
+    if (!p || p.classList.contains("sub")) return;
     const last = box.lastElementChild;
     if (last && last.classList.contains("sub")) return;
     const text = p.textContent;
     const ends = [];
     const pattern = /[.!?]["')\\u201d]?\\s+/g;
     for (let m = pattern.exec(text); m; m = pattern.exec(text)) ends.push(m.index + m[0].length);
-    const part = p.cloneNode(false);
-    box.append(part);
     for (let i = ends.length - 1; i >= 0; i--) {
-      part.textContent = text.slice(0, ends[i]).trim();
+      if (ends[i] >= text.length) continue;
+      const pieces = cutAt(p, ends[i]);
+      if (!pieces) continue;
+      box.append(pieces[0]);
       if (!overflowsAcross(box)) {
-        p.textContent = text.slice(ends[i]);
-        // Remembered, so the two parts are joined again if the text is laid out once more at another size.
-        part.dataset.joined = "1";
+        p.replaceWith(pieces[1]);
+        // Remembered, so the two parts are joined again if the text is laid out once more with other line spacing.
+        pieces[0].dataset.joined = "1";
         return;
       }
+      pieces[0].remove();
     }
-    part.remove();
   }
   for (const article of document.querySelectorAll(".article")) {
     const short = article.querySelector('[data-variant="short"]');
@@ -515,7 +562,7 @@ const SCRIPT = `
     const fullAdverts = article.querySelectorAll("[data-advert-full]").length;
     const filler = article.querySelector("[data-filler-page]");
     // A half or quarter page advert needs a text page, which only the long layout has.
-    if (!article.hasAttribute("data-force-long") && fit(short.querySelector('[data-fit="panel"]'), overflowsDown, 10.5, 9.5)) {
+    if (!article.hasAttribute("data-force-long") && holds(short.querySelector('[data-fit="panel"]'), overflowsDown)) {
       long.remove();
       layouts[article.dataset.article] = "short";
       if (filler && fullAdverts % 2 === 0) filler.remove();
@@ -528,9 +575,9 @@ const SCRIPT = `
     const first = long.querySelector("[data-text-page]");
     const photo = long.querySelector("[data-photo-page]");
     const columns = first.querySelector('[data-fit="columns"]');
-    // Lays the text out at one size: the first page, then further text pages for what does not fit, whole
-    // paragraphs at a time. Starts from scratch each time, so it can be tried at several sizes.
-    const layOut = (size) => {
+    // Lays the text out at one line spacing: the first page, then further text pages for what does not fit, whole
+    // paragraphs at a time. Starts from scratch each time, so it can be tried again more tightly.
+    const layOut = (leading) => {
       long.querySelectorAll("[data-text-page]").forEach((textPage, index) => {
         if (index === 0) return;
         columns.append(...Array.from(textPage.querySelector('[data-fit="columns"]').children));
@@ -539,10 +586,10 @@ const SCRIPT = `
       // A paragraph that an earlier attempt continued overleaf is made whole again.
       columns.querySelectorAll("[data-joined]").forEach((part) => {
         const rest = part.nextElementSibling;
-        if (rest) rest.textContent = part.textContent + " " + rest.textContent;
+        if (rest) rest.innerHTML = part.innerHTML + " " + rest.innerHTML;
         part.remove();
       });
-      columns.style.fontSize = size + "pt";
+      columns.style.lineHeight = String(leading);
       let page = first;
       let box = columns;
       let guard = 0;
@@ -579,26 +626,15 @@ const SCRIPT = `
       }
       return { pages: count, lost: lost || overflowsAcross(box) };
     };
-    // Start large so a moderately long article still fills its page.
-    if (!fit(columns, overflowsAcross, 12, 8.75)) {
-      // Too long for one page even at the smallest size. That size says how many pages the text needs; the text is
-      // then set at the largest size that still fits in as many, so the last page is not left with a few lines.
-      let result = layOut(8.75);
-      const needed = result.pages;
-      let settled = false;
-      if (!result.lost) {
-        for (let size = 12; size > 8.75 + 0.001; size -= 0.25) {
-          const attempt = layOut(size);
-          if (!attempt.lost && attempt.pages <= needed) {
-            result = attempt;
-            settled = true;
-            break;
-          }
-        }
-      }
-      if (!settled) result = layOut(8.75);
-      if (result.lost) cut.push(article.dataset.article);
+    // The text takes as many pages as it needs at the magazine's one size. Where the last of them would hold only
+    // a few lines, slightly tighter line spacing brings those back and saves the page.
+    let result = layOut(USUAL);
+    if (result.pages > 1) {
+      const tighter = layOut(TIGHT);
+      if (tighter.lost || tighter.pages >= result.pages) result = layOut(USUAL);
+      else result = tighter;
     }
+    if (result.lost) cut.push(article.dataset.article);
     const textPages = long.querySelectorAll("[data-text-page]");
     // A short text above adverts looks tidier in two columns of equal length than in one full and one nearly empty.
     if (textPages.length === 1 && first.classList.contains("with-band")) {
@@ -648,7 +684,8 @@ const SCRIPT = `
   }
 
   const foreword = document.querySelector('[data-fit="foreword"]');
-  if (foreword && !fit(foreword, overflowsDown, 12.5, 8)) cut.push("foreword");
+  // The foreword has the magazine's size too; only one too long for its page is set smaller, and reported.
+  if (foreword && !fit(foreword, overflowsDown, ${BODY_SIZE}, 8)) cut.push("foreword");
   for (const main of document.querySelectorAll(".contents-main")) {
     if (overflowsDown(main) && !cut.includes("contents")) cut.push("contents");
   }
@@ -684,7 +721,7 @@ const SCRIPT = `
 })().catch(function (error) { window.__magazine = { error: String(error && error.stack || error) }; });
 `;
 
-export function buildMagazineHtml(model: MagazineModel): string {
+export function buildMagazineHtml(model: MagazineModel, part: "all" | "cover" = "all"): string {
   const fonts = model.fonts
     .map(
       (font) =>
@@ -701,11 +738,15 @@ export function buildMagazineHtml(model: MagazineModel): string {
 </head>
 <body>
 ${coverPage(model)}
-${publisherPage(model)}
+${
+  part === "cover"
+    ? ""
+    : `${publisherPage(model)}
 ${forewordPage(model)}
 ${contentsPages(model)}
 ${model.articles.map((article) => articlePages(article, model)).join("\n")}
-<div class="page back">${img(model.assets.backCover, "")}</div>
+<div class="page back">${img(model.assets.backCover, "")}</div>`
+}
 <script>${SCRIPT}</script>
 </body>
 </html>`;
