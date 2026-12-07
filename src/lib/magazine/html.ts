@@ -152,7 +152,7 @@ function publisherPage(model: MagazineModel): string {
     <p class="pub-small">43, St.Thomas Mount,<br>Ramapuram,<br>Tamil Nadu 600016</p>
     <p class="pub-strong">www.raceautoindia.com</p>
     <p class="pub-mid">+91 8072098352,<br>+91 9962110101</p>
-    <p class="pub-mid">Mail: raceautoindia@gmail.com</p>
+    <p class="pub-mid">Mail: info@raceautoindia.com</p>
     <p class="pub-mid">&copy; Race Editoriale LLP<br>${model.year}. All rights reserved.</p>
     <div class="disclaimer">
       <h3>Disclaimer</h3>
